@@ -31,7 +31,7 @@
 
   // Versione del menu, scritta in fondo alla pagina: AGGIORNARLA A OGNI PUBBLICAZIONE.
   // Serve a capire al volo se il telefono sta mostrando l'ultima versione.
-  const APP_VERSION = "16.11.2026 · torna al menu";
+  const APP_VERSION = "02.12.2026 · foto standard";
 
   const hasData = typeof MENU_DATA !== "undefined" && MENU_DATA;
   const categorie = (hasData && MENU_DATA.categorie) || [];
@@ -1063,16 +1063,123 @@
     $("#pw-cancel").addEventListener("click", closePw);
   }
 
-  function pickPhoto(setUrl) {
+  function pickPhoto(setUrl, info) {
     const inp = document.createElement("input");
     inp.type = "file"; inp.accept = "image/*";
-    inp.addEventListener("change", async function () {
+    inp.addEventListener("change", function () {
       const f = inp.files && inp.files[0]; if (!f) return;
-      showToast("Carico la foto...");
-      try { const url = await Store.uploadPhoto(f); setUrl(url); showToast("✅ Foto caricata"); }
-      catch (e) { showToast("Errore: controlla il bucket 'foto' su Supabase"); }
+      // prima l'inquadratura (standard come la Margherita), poi il caricamento
+      openFraming(f, info || {}, async function (blob) {      // blob = foto già nello standard; null = originale
+        showToast("Carico la foto...");
+        try {
+          const nome = ((f.name || "foto").replace(/\.[^.]+$/, "") || "foto") + ".jpg";
+          const file = blob ? new File([blob], nome, { type: "image/jpeg" }) : f;
+          const url = await Store.uploadPhoto(file, { pronta: !!blob });
+          setUrl(url); showToast("✅ Foto caricata");
+        } catch (e) { showToast("Errore: controlla il bucket 'foto' su Supabase"); }
+      });
     });
     inp.click();
+  }
+
+  /* --- INQUADRATURA DELLA FOTO DEL PIATTO: lo standard "come la Margherita" ------------
+     Sul telefono la foto riempie lo schermo, che è una fetta alta e stretta. Le foto di
+     riferimento (Margherita, Napoli, Capricciosa) sono verticali 3:4 con gli ingredienti
+     crudi sopra e sotto la pizza: nella fetta ci restano. Una foto più larga (quasi
+     quadrata o orizzontale) invece viene tagliata ai lati e la pizza appare ingrandita.
+     Qui ogni foto nuova diventa verticale 3:4; se è più larga viene "allontanata":
+     rimpicciolita e circondata dalla foto stessa, sfocata e scurita, con i bordi sfumati.
+     Il titolare vede l'anteprima come sul telefono del cliente e può regolarla. */
+  const STD_W = 900, STD_H = 1200;                 // standard verticale 3:4, come le foto di riferimento
+  const STD_LARGA = 0.8;                           // oltre questa proporzione la foto "è larga"
+  function tela(w, h) {
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const x = c.getContext("2d"); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+    return [c, x];
+  }
+  // sfondo: la foto stessa a coprire la tela, sfocata e scurita. La sfocatura si ottiene
+  // rimpicciolendo molto e poi ingrandendo (ctx.filter non c'è su tutti gli iPhone).
+  function fondoSfocato(img) {
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const s = Math.max(STD_W / w, STD_H / h) * 1.08, dw = w * s, dh = h * s;
+    const [t, tx] = tela(30, 40);
+    tx.drawImage(img, (30 - dw * 30 / STD_W) / 2, (40 - dh * 40 / STD_H) / 2, dw * 30 / STD_W, dh * 40 / STD_H);
+    const [m, mx] = tela(120, 160); mx.drawImage(t, 0, 0, 120, 160);
+    const [c, cx] = tela(STD_W, STD_H); cx.drawImage(m, 0, 0, STD_W, STD_H);
+    cx.fillStyle = "rgba(12,8,6,.42)"; cx.fillRect(0, 0, STD_W, STD_H);     // come un tavolo in penombra
+    return c;
+  }
+  // scala "a coprire" (riempie la tela senza bordi) e scala automatica dello standard
+  function scalaCopre(img) { return Math.max(STD_W / img.naturalWidth, STD_H / img.naturalHeight); }
+  function scalaAuto(img) {
+    const w = img.naturalWidth, h = img.naturalHeight;
+    return w / h > STD_LARGA ? (STD_LARGA * STD_W) / w : scalaCopre(img);  // larga → occupa l'80% della larghezza
+  }
+  // disegna la foto nello standard: rel = 1 riempie tutto, più piccolo = più "allontanata"
+  function componi(cx, img, fondo, rel) {
+    const w = img.naturalWidth, h = img.naturalHeight, s = scalaCopre(img) * rel;
+    const dw = Math.round(w * s), dh = Math.round(h * s);
+    const dx = Math.round((STD_W - dw) / 2);
+    const dy = Math.round((STD_H - dh) / 2 - (dh < STD_H ? STD_H * 0.03 : 0));   // appena alzata: sotto c'è il testo
+    cx.clearRect(0, 0, STD_W, STD_H); cx.drawImage(fondo, 0, 0);
+    const [p, px] = tela(dw, dh); px.drawImage(img, 0, 0, dw, dh);
+    // bordi sfumati dove la foto non arriva al bordo della tela: niente "rettangolo incollato"
+    const f = 0.06;
+    px.globalCompositeOperation = "destination-in";
+    if (dx > 0) {
+      const g = px.createLinearGradient(0, 0, dw, 0);
+      g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(f, "#000"); g.addColorStop(1 - f, "#000"); g.addColorStop(1, "rgba(0,0,0,0)");
+      px.fillStyle = g; px.fillRect(0, 0, dw, dh);
+    }
+    if (dh < STD_H) {
+      const g = px.createLinearGradient(0, 0, 0, dh);
+      g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(f, "#000"); g.addColorStop(1 - f, "#000"); g.addColorStop(1, "rgba(0,0,0,0)");
+      px.fillStyle = g; px.fillRect(0, 0, dw, dh);
+    }
+    cx.drawImage(p, dx, dy);
+  }
+  function openFraming(file, info, done) {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = function () { URL.revokeObjectURL(url); done(null); };   // foto illeggibile qui: carico l'originale come prima
+    img.onload = function () {
+      let fondo, cx, cv;
+      try { fondo = fondoSfocato(img); [cv, cx] = tela(STD_W, STD_H); }
+      catch (e) { URL.revokeObjectURL(url); done(null); return; }
+      const minRel = 0.5, autoRel = Math.min(1, Math.max(minRel, scalaAuto(img) / scalaCopre(img)));
+      const box = document.createElement("div");
+      box.className = "fr-modal";
+      const prezzo = (info.prezzo != null && info.prezzo !== "") ? fmtPrice(info.prezzo) : "";
+      box.innerHTML =
+        '<div class="fr-box" role="dialog" aria-modal="true" aria-label="Inquadra la foto">' +
+        '<h2>Inquadra la foto</h2><p class="sub">Così la vedranno i clienti sul telefono.</p>' +
+        '<div class="fr-phone"><div class="fr-top"></div><div class="fr-bottom">' +
+        '<b class="fr-name"></b>' + (prezzo ? '<span class="fr-price">' + prezzo + "</span>" : "") + "</div></div>" +
+        '<div class="fr-zoom"><span>Avvicina</span><input type="range" min="0" max="50" step="1" aria-label="Avvicina o allontana la foto"><span>Allontana</span></div>' +
+        '<button type="button" class="fr-reset">↺ Torna all\'inquadratura automatica</button>' +
+        '<div class="fr-actions"><button type="button" class="btn fr-cancel">Annulla</button>' +
+        '<button type="button" class="btn btn-primary fr-ok">Usa questa foto</button></div></div>';
+      box.querySelector(".fr-name").textContent = cleanName(info.nome || "");
+      cv.className = "fr-canvas"; box.querySelector(".fr-phone").insertBefore(cv, box.querySelector(".fr-top"));
+      const range = box.querySelector("input[type=range]");
+      let raf = 0;
+      function ridisegna() {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(function () { componi(cx, img, fondo, 1 - Number(range.value) / 100); });
+      }
+      function imposta(rel) { range.value = String(Math.round((1 - rel) * 100)); ridisegna(); }
+      range.addEventListener("input", ridisegna);
+      box.querySelector(".fr-reset").addEventListener("click", function () { imposta(autoRel); });
+      function chiudi() { cancelAnimationFrame(raf); URL.revokeObjectURL(url); box.remove(); }
+      box.querySelector(".fr-cancel").addEventListener("click", chiudi);
+      box.querySelector(".fr-ok").addEventListener("click", function () {
+        componi(cx, img, fondo, 1 - Number(range.value) / 100);
+        cv.toBlob(function (blob) { chiudi(); done(blob && blob.size > 0 ? blob : null); }, "image/jpeg", 0.84);
+      });
+      document.body.appendChild(box);
+      imposta(autoRel);
+    };
+    img.src = url;
   }
 
   /* --------------------------------------------------------------------------
@@ -1281,7 +1388,10 @@
         fdel.hidden = !has;
       }
       refresh();
-      fb.addEventListener("click", function () { pickPhoto(function (url) { fv.value = url; refresh(); }); });
+      fb.addEventListener("click", function () {
+        pickPhoto(function (url) { fv.value = url; refresh(); },
+          { nome: row.querySelector(".de-name-input").value, prezzo: row.querySelector(".de-prezzo").value });
+      });
       fdel.addEventListener("click", function () { fv.value = ""; refresh(); });
       row.querySelector(".de-del").addEventListener("click", function () {
         if (!added) removedSet[slug + "::" + basenome] = true;   // piatto-base → segnato eliminato

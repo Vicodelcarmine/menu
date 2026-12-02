@@ -105,11 +105,13 @@ const Store = (function () {
     saveGiorno: function (data, pwd) { return rpc("save_giorno", { new_data: data, pwd: pwd }); },
 
     // Carica una foto nel bucket 'foto' (ridimensionata+compressa) → indirizzo pubblico
-    uploadPhoto: async function (file) {
+    uploadPhoto: async function (file, opts) {
       if (!configured) throw new Error("Supabase non configurato");
-      // 1) alleggerisci l'immagine (con fallback all'originale se non comprimibile)
+      // 1) alleggerisci l'immagine (con fallback all'originale se non comprimibile).
+      //    Se arriva già inquadrata dall'editor (standard 3:4, già JPEG) non la ricomprimo.
       let body = file, ctype = file.type || "image/jpeg", ext;
-      try {
+      if (opts && opts.pronta) { ctype = "image/jpeg"; ext = "jpg"; }
+      else try {
         body = await compressImage(file, 1200, 0.82); ctype = "image/jpeg"; ext = "jpg";
       } catch (e) {
         ext = ((file.name || "").split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
