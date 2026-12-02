@@ -1357,6 +1357,8 @@
       const row = document.createElement("div");
       row.className = "dish-edit"; row.dataset.slug = slug; row.dataset.added = added ? "1" : "0";
       if (!added) row.dataset.basenome = basenome;
+      else { row.dataset.id = p.id || ""; row.dataset.nome0 = p.nome || ""; }   // codice fisso e nome all'apertura (per ritrovarlo online)
+      row.dataset.congelato0 = p.congelato ? "1" : "0";                       // com'era «congela» quando si è aperto l'editor
       row.innerHTML =
         '<div class="de-top"><input class="field de-name-input" placeholder="Nome del piatto">' +
         '<button type="button" class="de-del" aria-label="Elimina piatto">🗑</button></div>' +
@@ -1516,8 +1518,27 @@
     editOverlay.classList.add("open"); editOverlay.scrollTop = 0; updateScroll();
   }
 
+  // Codice fisso di un piatto aggiunto dal telefono: nasce una volta sola e non cambia più, nemmeno se il
+  // piatto viene rinominato. È ciò che lo tiene collegato al magazzino e alla cassa (che non devono
+  // riconoscerlo dal nome). I piatti di partenza hanno già il loro (p001…) in menu-data.js.
+  function nuovoCodice() { return "n" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+  // «Congela» può cambiarlo anche la cassa, mentre l'editor è aperto su un telefono. Per non cancellare il
+  // suo lavoro: se qui la spunta NON è stata toccata, vale com'è online adesso; se è stata toccata, vale la spunta.
+  function congelatoDaSalvare(row, spunta, online) {
+    return spunta === (row.dataset.congelato0 === "1") ? !!online : spunta;
+  }
+
   async function saveEditor(removedSet) {
     if (!overridesLoaded) { $("#me-msg").textContent = "⚠️ Modifiche non caricate (connessione). Ricarica la pagina prima di salvare, per non perdere il lavoro."; return; }
+    // Si rilegge com'è online ADESSO (non com'era all'apertura): serve solo per i «congela» cambiati dalla cassa.
+    const btnSalva = $("#me-save"); btnSalva.disabled = true; $("#me-msg").textContent = "Controllo...";
+    let fresco = null;
+    try { fresco = await Store.getOverrides(); } catch (e) { fresco = null; }
+    if (Store.lastReadFromCache && Store.lastReadFromCache()) {
+      $("#me-msg").textContent = "⚠️ Connessione assente: non riesco a controllare il menu online. Riprova fra poco."; btnSalva.disabled = false; return;
+    }
+    fresco = migrateOverrides(fresco) || {};
     const edits = {}, added = {};
     const removed = Object.keys(removedSet || {});
     editInner.querySelectorAll(".cat-edit").forEach(function (sec) {
@@ -1531,10 +1552,15 @@
         const congelato = row.querySelector(".de-congela-cb").checked;
         if (row.dataset.added === "1") {                                   // NUOVO piatto
           if (!nome) return;
-          const d = { nome: nome, prezzo: prezzo, image: image };
+          const eraGia = row.dataset.id || row.dataset.nome0;              // esisteva già online (non è una riga appena aggiunta)
+          const online = eraGia ? ((fresco.added && fresco.added[slug]) || []).filter(function (a) {
+            return row.dataset.id ? a.id === row.dataset.id : a.nome === row.dataset.nome0;
+          })[0] : null;
+          if (!row.dataset.id) row.dataset.id = nuovoCodice();
+          const d = { id: row.dataset.id, nome: nome, prezzo: prezzo, image: image };
           if (desc) d.descrizione = { it: desc };
           if (special) d.speciale = true;
-          if (congelato) d.congelato = true;
+          if (online ? congelatoDaSalvare(row, congelato, online.congelato) : congelato) d.congelato = true;
           (added[slug] = added[slug] || []).push(d);
         } else {                                                            // ESISTENTE: salva SOLO ciò che è cambiato dal menu base
           const basenome = row.dataset.basenome;
@@ -1546,13 +1572,15 @@
           const baseDescIt = (base.descrizione && base.descrizione.it) || "";
           if (desc !== baseDescIt) ov.descrizione = { it: desc };
           if (special !== !!base.speciale) ov.speciale = special;
-          if (congelato !== !!base.congelato) ov.congelato = congelato;
+          const online = fresco.edits && fresco.edits[slug + "::" + basenome];
+          const gelo = congelatoDaSalvare(row, congelato, online ? online.congelato : base.congelato);
+          if (gelo !== !!base.congelato) ov.congelato = gelo;
           if (Object.keys(ov).length) edits[slug + "::" + basenome] = ov;
         }
       });
     });
     const payload = { edits: edits, removed: removed, added: added };
-    const btn = $("#me-save"); btn.disabled = true; $("#me-msg").textContent = "Pubblico...";
+    const btn = btnSalva; $("#me-msg").textContent = "Pubblico...";
     try {
       const ok = await Store.saveOverrides(payload, editorPwd);
       if (ok) { overrides = payload; rebuildGrid(); closeEditor(); showToast("✅ Menu aggiornato"); }
